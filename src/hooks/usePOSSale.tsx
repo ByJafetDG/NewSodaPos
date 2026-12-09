@@ -332,6 +332,15 @@ export function usePOSSale(params: UsePOSSaleParams) {
                         capturedHasCuenta ? 'CUENTA' : null,
                     ].filter(Boolean).join(' + ')
                     : method
+            // El desglose por metodo tambien va al papel: "EFECTIVO + SINPE" no
+            // dice cuanto entro por cada via, y sin eso el ticket no se cuadra.
+            const printedParts = capturedIsMixed
+                ? ([
+                    capturedHasEfectivo ? { label: 'Efectivo', amount: cashNeeded } : null,
+                    capturedHasSinpe ? { label: 'SINPE', amount: params.splitAmountNum } : null,
+                    capturedHasCuenta ? { label: 'A cuenta', amount: capturedCreditAmt } : null,
+                ].filter(Boolean) as { label: string; amount: number }[])
+                : []
             const saleInput = {
                 items: saleItems, subtotal: saleSubtotal, discount: saleDiscount, total: mainTotal,
                 paymentMethod: mainPaymentMethod as any,
@@ -544,6 +553,7 @@ export function usePOSSale(params: UsePOSSaleParams) {
                     })) : undefined,
                     total: saleTotal,
                     paymentMethod: printedMethod,
+                    paymentParts: printedParts,
                     amountReceived: printedReceived,
                     change: printedChange,
                     footer: config?.ticketFooter || '¡Gracias por su compra!',

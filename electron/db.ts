@@ -158,6 +158,7 @@ export function initDb() {
       change REAL,
       cashRegisterId TEXT,
       isCredit INTEGER DEFAULT 0,
+      paidAmount REAL DEFAULT 0,
       clientId TEXT,
       status TEXT DEFAULT 'COMPLETADA',
       notes TEXT,
@@ -188,6 +189,9 @@ export function initDb() {
       method TEXT NOT NULL,
       reference TEXT,
       notes TEXT,
+      saleId TEXT,
+      batchId TEXT,
+      cashRegisterId TEXT,
       date TEXT DEFAULT (datetime('now')),
       syncStatus TEXT DEFAULT 'PENDING',
       createdAt TEXT DEFAULT (datetime('now')),
@@ -568,6 +572,15 @@ export function initDb() {
   try { db.exec(`ALTER TABLE Sorteo ADD COLUMN sellEndDate TEXT`); } catch {}
   try { db.exec(`ALTER TABLE Sorteo ADD COLUMN drawDate TEXT`); } catch {}
   try { db.exec(`ALTER TABLE Sorteo ADD COLUMN tombPrizes TEXT`); } catch {}
+
+  // Abonos parciales: una cuenta a credito ya no es todo-o-nada.
+  // paidAmount = cuanto lleva abonado; Payment.saleId dice a que cuenta fue
+  // cada abono, batchId agrupa un abono repartido entre varias cuentas y
+  // cashRegisterId marca en que caja entro la plata (null = no entro a caja).
+  try { db.exec(`ALTER TABLE Sale ADD COLUMN paidAmount REAL DEFAULT 0`); } catch {}
+  try { db.exec(`ALTER TABLE Payment ADD COLUMN saleId TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE Payment ADD COLUMN batchId TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE Payment ADD COLUMN cashRegisterId TEXT`); } catch {}
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS TombolaEntry (

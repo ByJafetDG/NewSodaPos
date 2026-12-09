@@ -62,10 +62,12 @@ export async function getClientBalance(clientId: string) {
     if (window.electronAPI) {
         // Total credit sales from local DB
         const sales = await window.electronAPI.dbQuery(
-            "SELECT total FROM Sale WHERE clientId = ? AND isCredit = 1 AND status = 'COMPLETADA'",
+            "SELECT total, COALESCE(paidAmount, 0) as paidAmount FROM Sale WHERE clientId = ? AND isCredit = 1 AND status = 'COMPLETADA'",
             [clientId]
         );
-        const totalDebt = (sales ?? []).reduce((sum: number, s: any) => sum + s.total, 0);
+        // Los abonos ya viven en Sale.paidAmount; sumar Payment aparte los
+        // contaria dos veces (ver services/abonos.ts).
+        const totalDebt = (sales ?? []).reduce((sum: number, s: any) => sum + s.total - s.paidAmount, 0);
 
         // Total payments from local DB
         const payments = await window.electronAPI.dbQuery(
@@ -84,12 +86,12 @@ export async function getClientBalance(clientId: string) {
     // Total credit sales
     const { data: sales } = await supabase
         .from('Sale')
-        .select('total')
+        .select('total, paidAmount')
         .eq('clientId', clientId)
         .eq('isCredit', true)
         .eq('status', 'COMPLETADA')
 
-    const totalDebt = (sales ?? []).reduce((sum, s) => sum + s.total, 0)
+    const totalDebt = (sales ?? []).reduce((sum, s) => sum + s.total - (s.paidAmount ?? 0), 0)
 
     // Total payments
     const { data: payments } = await supabase

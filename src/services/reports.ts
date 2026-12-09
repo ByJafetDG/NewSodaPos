@@ -112,11 +112,16 @@ export async function getReportData(from: string, to: string) {
             GROUP BY hour
         `, [from, to])
 
+        // totalDebt - totalPaid da la deuda real por cobrar. Antes totalPaid
+        // sumaba TODOS los pagos, incluidos los de cuentas ya cerradas: una
+        // cuenta saldada con un abono salia del primer termino y su abono
+        // seguia restando en el segundo, asi que la deuda quedaba de menos.
+        // Ahora ambos terminos miran solo las cuentas todavia abiertas.
         const creditSalesSum = await window.electronAPI.dbQuery(
             "SELECT SUM(total) as total FROM Sale WHERE isCredit = 1 AND status = 'COMPLETADA'"
         )
         const paymentsSum = await window.electronAPI.dbQuery(
-            'SELECT SUM(amount) as total FROM Payment'
+            "SELECT SUM(COALESCE(paidAmount, 0)) as total FROM Sale WHERE isCredit = 1 AND status = 'COMPLETADA'"
         )
 
         return {
@@ -158,8 +163,8 @@ export async function getReportData(from: string, to: string) {
             .eq('isActive', true)
             .order('stockQty', { ascending: true }),
 
-        supabase.from('Sale').select('total').eq('isCredit', true).eq('status', 'COMPLETADA'),
-        supabase.from('Payment').select('amount'),
+        supabase.from('Sale').select('total, paidAmount').eq('isCredit', true).eq('status', 'COMPLETADA'),
+        supabase.from('Sale').select('paidAmount').eq('isCredit', true).eq('status', 'COMPLETADA'),
     ])
 
     const sales = salesRes.data ?? []
@@ -181,7 +186,7 @@ export async function getReportData(from: string, to: string) {
         expenses: expensesRes.data ?? [],
         products: productsRes.data ?? [],
         totalDebt: (creditSalesRes.data ?? []).reduce((s, c) => s + c.total, 0),
-        totalPaid: (paymentsRes.data ?? []).reduce((s, p) => s + p.amount, 0),
+        totalPaid: (paymentsRes.data ?? []).reduce((s, p) => s + (p.paidAmount ?? 0), 0),
         paymentStats,
         topProducts: [], // Cloud top products is complex due to SaleItem join, keeping empty for now or same logic as before
         hourlyStats

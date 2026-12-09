@@ -30,6 +30,7 @@ export interface DbSaleRow {
     originalSaleSnapshot: string | null
     modifiedFromSaleId: string | null
     paidAt: string | null
+    paidAmount: number | null
     settledSaleIds: string | null
     updatedAt: string
 }
@@ -160,6 +161,9 @@ export interface DbPaymentRow {
     method: string
     reference: string | null
     notes: string | null
+    saleId: string | null
+    batchId: string | null
+    cashRegisterId: string | null
     date: string
     syncStatus: string
 }

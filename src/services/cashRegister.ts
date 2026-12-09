@@ -49,7 +49,10 @@ export async function getActiveRegister() {
                 COALESCE((SELECT SUM(CASE WHEN paymentMethod = 'SINPE' AND paymentMethod2 IS NULL THEN total WHEN paymentMethod2 = 'SINPE' THEN COALESCE(amount2,0) ELSE 0 END) FROM Sale WHERE cashRegisterId = cr.id AND status = 'COMPLETADA'), 0) as salesSinpe,
                 COALESCE((SELECT SUM(CASE WHEN paymentMethod = 'CREDITO' AND paymentMethod2 IS NULL THEN total WHEN paymentMethod2 = 'CREDITO' THEN COALESCE(amount2,0) ELSE 0 END) FROM Sale WHERE cashRegisterId = cr.id AND status = 'COMPLETADA'), 0) as salesCredit,
                 COALESCE((SELECT SUM(amount) FROM CashAdjustment WHERE cashRegisterId = cr.id AND direction = 'IN'), 0) as adjustmentsIn,
-                COALESCE((SELECT SUM(amount) FROM CashAdjustment WHERE cashRegisterId = cr.id AND direction = 'OUT'), 0) as adjustmentsOut
+                COALESCE((SELECT SUM(amount) FROM CashAdjustment WHERE cashRegisterId = cr.id AND direction = 'OUT'), 0) as adjustmentsOut,
+                -- Abonos a cuentas viejas: plata que entra hoy pero no es venta de hoy.
+                COALESCE((SELECT SUM(amount) FROM Payment WHERE cashRegisterId = cr.id AND method = 'EFECTIVO'), 0) as abonosCash,
+                COALESCE((SELECT SUM(amount) FROM Payment WHERE cashRegisterId = cr.id AND method != 'EFECTIVO'), 0) as abonosOther
             FROM CashRegister cr
             WHERE cr.status = 'OPEN'
             ORDER BY cr.openedAt DESC
@@ -87,11 +90,18 @@ export async function getActiveRegister() {
         .select('direction, amount')
         .eq('cashRegisterId', register.id)
 
+    const { data: abonos } = await supabase
+        .from('Payment')
+        .select('amount, method')
+        .eq('cashRegisterId', register.id)
+
     return {
         ...register,
         salesCash: salesCashVal,
         salesSinpe: salesSinpeVal,
         salesCredit: salesCreditVal,
+        abonosCash: (abonos ?? []).filter(p => p.method === 'EFECTIVO').reduce((s, p) => s + p.amount, 0),
+        abonosOther: (abonos ?? []).filter(p => p.method !== 'EFECTIVO').reduce((s, p) => s + p.amount, 0),
         adjustmentsIn: (adjs ?? []).filter(a => a.direction === 'IN').reduce((s, a) => s + a.amount, 0),
         adjustmentsOut: (adjs ?? []).filter(a => a.direction === 'OUT').reduce((s, a) => s + a.amount, 0),
     }
@@ -182,7 +192,10 @@ export async function closeRegister(registerId: string, finalAmount: number, not
 export async function getRegisterHistory(limit = 20) {
     if (window.electronAPI) {
         return await window.electronAPI.dbQuery(`
-            SELECT * FROM CashRegister ORDER BY openedAt DESC LIMIT ?
+            SELECT cr.*,
+                COALESCE((SELECT SUM(amount) FROM Payment WHERE cashRegisterId = cr.id AND method = 'EFECTIVO'), 0) as abonosCash,
+                COALESCE((SELECT SUM(amount) FROM Payment WHERE cashRegisterId = cr.id AND method != 'EFECTIVO'), 0) as abonosOther
+            FROM CashRegister cr ORDER BY cr.openedAt DESC LIMIT ?
         `, [limit]);
     }
 

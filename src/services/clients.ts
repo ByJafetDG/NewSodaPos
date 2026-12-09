@@ -27,7 +27,7 @@ type GroupedSale = {
     discount: number; total: number; paymentMethod: string; isCredit: boolean
     clientId: string | null; status: string; notes: string | null; syncStatus: string
     modifiedFromSaleId: string | null; originalSaleSnapshot: string | null
-    paidAt: string | null
+    paidAt: string | null; paidAmount: number
     createdAt: Date | undefined; updatedAt: Date; items: GroupedSaleItem[]
 }
 
@@ -389,6 +389,7 @@ export async function getSalesByClient(clientId: string): Promise<GroupedSale[]>
         createdAt: undefined,
         updatedAt: new Date(s.updatedAt),
         modifiedFromSaleId: null,
+        paidAmount: s.paidAmount ?? 0,
         originalSaleSnapshot: s.originalSaleSnapshot ?? null,
     }))
 }
@@ -407,6 +408,7 @@ function groupSaleRows(rows: SaleJoinRow[]): GroupedSale[] {
                 modifiedFromSaleId: row.modifiedFromSaleId ?? null,
                 originalSaleSnapshot: row.originalSaleSnapshot ?? null,
                 paidAt: row.paidAt ?? null,
+                paidAmount: row.paidAmount ?? 0,
                 createdAt: row.createdAt ? new Date(row.createdAt) : undefined, updatedAt: new Date(row.updatedAt),
                 items: [],
             })
@@ -449,6 +451,17 @@ export async function deleteCreditSale(saleId: string): Promise<void> {
         }
         ops.push({ sql: `DELETE FROM SaleItem WHERE saleId = ?`, params: [saleId] })
         ops.push({ sql: `DELETE FROM Sale WHERE id = ?`, params: [saleId] })
+
+        // El borrado se hace PRIMERO en Supabase y solo después en local. Antes esta rama
+        // borraba únicamente en local y se devolvía (`return`) sin tocar la nube: la venta
+        // moría en la terminal y su copia remota quedaba viva para siempre, porque `Sale` no
+        // tiene borrado suave ni hay tabla de lápidas que propague la baja.
+        // Con este orden, si la nube falla no se borra nada en ningún lado — que es el estado
+        // seguro — y el cajero puede reintentar. Sin internet la operación se rechaza a propósito.
+        const { error: errItems } = await supabase.from('SaleItem').delete().eq('saleId', saleId)
+        if (errItems) throw new Error(`No se pudo eliminar en la nube (${errItems.message}). No se borró nada; revisá la conexión e intentá de nuevo.`)
+        const { error: errSale } = await supabase.from('Sale').delete().eq('id', saleId)
+        if (errSale) throw new Error(`No se pudo eliminar en la nube (${errSale.message}). No se borró nada; revisá la conexión e intentá de nuevo.`)
 
         await window.electronAPI.dbTransaction(ops)
 

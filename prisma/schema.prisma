@@ -111,6 +111,8 @@ model Sale {
   cashRegister   CashRegister? @relation(fields: [cashRegisterId], references: [id])
 
   isCredit Boolean @default(false)
+  // Cuanto lleva abonado esta cuenta (abonos parciales).
+  paidAmount Float @default(0)
   clientId String?
   client   Client? @relation(fields: [clientId], references: [id])
 
@@ -149,6 +151,10 @@ model Payment {
   method    String   // EFECTIVO | SINPE | TRANSFERENCIA | ASOCIACION
   reference String?
   notes     String?
+  // Abonos: a que cuenta se aplico, que abono lo agrupa y en que caja entro.
+  saleId         String?
+  batchId        String?
+  cashRegisterId String?
   date      DateTime @default(now())
 
   syncStatus String   @default("PENDING")

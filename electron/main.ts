@@ -391,6 +391,23 @@ ipcMain.handle('printer:get-printers', async () => {
     }
 })
 
+// Corta un texto en lineas de ancho maximo `width` sin partir palabras.
+// Una palabra sola mas larga que el ancho se parte a la fuerza.
+function wrapLines(text: string, width: number): string[] {
+    const words = String(text ?? '').trim().split(/\s+/).filter(Boolean)
+    if (words.length === 0) return ['']
+    const lines: string[] = []
+    let cur = ''
+    for (const word of words) {
+        if (cur && cur.length + 1 + word.length <= width) { cur += ' ' + word; continue }
+        if (cur) lines.push(cur)
+        cur = word
+        while (cur.length > width) { lines.push(cur.slice(0, width)); cur = cur.slice(width) }
+    }
+    if (cur) lines.push(cur)
+    return lines
+}
+
 // Print receipt via ESC/POS commands to COM port
 ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
     try {
@@ -404,6 +421,7 @@ ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
         const LF = 0x0A
         const bytes: number[] = []
 
+        const LINE_WIDTH = 32 // columnas utiles del rollo en Font A
         const currency = data.currencySymbol || '₡'
         // Fallback for Colón symbol: use cent symbol '¢' (0xA2 in WPC1252) which looks similar
         const displayCurrency = currency === '₡' ? '¢' : currency
@@ -485,7 +503,9 @@ ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
 
         // Ticket number and date
         bytes.push(ESC, 0x45, 0x01) // Bold
-        addText(`Ticket #${data.saleNumber}`)
+        // docLabel permite reusar este ticket para comprobantes que no son ventas
+        // (por ejemplo un abono a cuenta), que no tienen numero de venta.
+        addText(data.docLabel || `Ticket #${data.saleNumber}`)
         bytes.push(LF)
         bytes.push(ESC, 0x45, 0x00) // Bold off
         addText(new Date(data.date).toLocaleString('es-CR'))
@@ -507,17 +527,36 @@ ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
         bytes.push(LF)
 
         // Items
-        const printItems = (items: any[]) => {
+        // El nombre completo tiene que salir en el papel. Antes se cortaba con
+        // substring y "Pinto con huevo, queso, carne mechada y salchichon" se
+        // imprimia a medias; ahora baja a las lineas que necesite.
+        const printItems = (items: any[], indent = '') => {
             for (const item of items) {
                 const qty = `${item.quantity}x `
-                const itemName = item.name || ''
                 const price = ` ${displayCurrency}${formatMoney(item.subtotal)}`
-                const maxName = 32 - qty.length - price.length
-                const truncName = itemName.length > maxName ? itemName.substring(0, maxName) : itemName.padEnd(maxName)
-                addText(`${qty}${truncName}${price}`)
-                bytes.push(LF)
+                const name = String(item.name || '')
+                const head = indent.length + qty.length
+                const contIndent = `${indent}${' '.repeat(qty.length)}`
+                // Si el nombre cabe al lado del precio, una sola linea como siempre.
+                // Si no, ocupa todo el ancho del papel y el precio baja a su propia
+                // linea: usar la columna angosta gastaria el doble de lineas.
+                const inlineWidth = LINE_WIDTH - head - price.length
+                if (name.length <= inlineWidth) {
+                    addText(`${indent}${qty}${name.padEnd(inlineWidth)}${price}`)
+                    bytes.push(LF)
+                } else {
+                    const nameLines = wrapLines(name, Math.max(8, LINE_WIDTH - head))
+                    addText(`${indent}${qty}${nameLines[0]}`)
+                    bytes.push(LF)
+                    for (let i = 1; i < nameLines.length; i++) {
+                        addText(`${contIndent}${nameLines[i]}`)
+                        bytes.push(LF)
+                    }
+                    addText(price.trim().padStart(LINE_WIDTH))
+                    bytes.push(LF)
+                }
                 if (data.showUnitPrice && item.unitPrice) {
-                    addText(`   ${displayCurrency}${formatMoney(item.unitPrice)} c/u`)
+                    addText(`${indent}   ${displayCurrency}${formatMoney(item.unitPrice)} c/u`)
                     bytes.push(LF)
                 }
             }
@@ -560,12 +599,15 @@ ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
             bytes.push(LF)
             bytes.push(ESC, 0x61, 0x00) // Left
             for (const sc of data.splitClients) {
-                const cName = sc.name || ''
                 const cAmt = ` ${displayCurrency}${formatMoney(sc.amount)}`
-                const maxLen = 32 - cAmt.length
-                const trunc = cName.length > maxLen ? cName.substring(0, maxLen) : cName.padEnd(maxLen)
-                addText(`${trunc}${cAmt}`)
+                const maxLen = Math.max(8, LINE_WIDTH - cAmt.length)
+                const cLines = wrapLines(sc.name || '', maxLen)
+                addText(`${cLines[0].padEnd(maxLen)}${cAmt}`)
                 bytes.push(LF)
+                for (let i = 1; i < cLines.length; i++) {
+                    addText(`  ${cLines[i]}`)
+                    bytes.push(LF)
+                }
             }
         }
 
@@ -581,10 +623,33 @@ ipcMain.handle('printer:print', async (_, portOrName: string, data: any) => {
         bytes.push(GS, 0x21, 0x00)  // Normal
         bytes.push(ESC, 0x45, 0x00) // Bold off
 
+        // Lineas extra bajo el total (saldo anterior, saldo nuevo, etc.)
+        if (Array.isArray(data.extraTotals) && data.extraTotals.length > 0) {
+            bytes.push(ESC, 0x61, 0x00) // Left
+            for (const extra of data.extraTotals) {
+                const amt = `${displayCurrency}${formatMoney(extra.amount)}`
+                const label = `${extra.label}:`
+                addText(`${label.padEnd(Math.max(1, LINE_WIDTH - amt.length))}${amt}`)
+                bytes.push(LF)
+            }
+        }
+
         // Payment info
         bytes.push(ESC, 0x61, 0x00) // Left
-        addText(`Pago: ${data.paymentMethod || ''}`)
-        bytes.push(LF)
+        for (const line of wrapLines(`Pago: ${data.paymentMethod || ''}`, LINE_WIDTH)) {
+            addText(line)
+            bytes.push(LF)
+        }
+        // Desglose del pago mixto: el ticket decia "EFECTIVO + SINPE" sin cuanto
+        // entro por cada via, asi que no se podia cuadrar contra el papel.
+        if (Array.isArray(data.paymentParts) && data.paymentParts.length > 1) {
+            for (const part of data.paymentParts) {
+                const amt = `${displayCurrency}${formatMoney(part.amount)}`
+                const label = `  ${part.label}:`
+                addText(`${label.padEnd(Math.max(1, LINE_WIDTH - amt.length))}${amt}`)
+                bytes.push(LF)
+            }
+        }
 
         if (data.amountReceived && data.showChange !== false) {
             addText(`Recibido: ${displayCurrency}${formatMoney(data.amountReceived)}`)
@@ -624,6 +689,7 @@ ipcMain.handle('printer:print-company-statement', async (_, portOrName: string, 
         const LF = 0x0A
         const bytes: number[] = []
 
+        const STMT_WIDTH = 32 // columnas utiles del rollo en Font A
         const currency = data.currencySymbol || '₡'
         const displayCurrency = currency === '₡' ? '¢' : currency
 
@@ -699,12 +765,16 @@ ipcMain.handle('printer:print-company-statement', async (_, portOrName: string, 
 
             for (const item of (inv.items || [])) {
                 const qty = `${item.quantity}x `
-                const itemName = item.name || ''
                 const price = ` ${displayCurrency}${formatMoney(item.subtotal)}`
-                const maxName = 32 - qty.length - price.length
-                const truncName = itemName.length > maxName ? itemName.substring(0, maxName) : itemName.padEnd(maxName)
-                addText(`  ${qty}${truncName}${price}`)
+                // el indent de 2 espacios no se descontaba: la linea salia de 34
+                const nameWidth = Math.max(8, STMT_WIDTH - 2 - qty.length - price.length)
+                const nameLines = wrapLines(item.name || '', nameWidth)
+                addText(`  ${qty}${nameLines[0].padEnd(nameWidth)}${price}`)
                 bytes.push(LF)
+                for (let i = 1; i < nameLines.length; i++) {
+                    addText(`  ${' '.repeat(qty.length)}${nameLines[i]}`)
+                    bytes.push(LF)
+                }
             }
 
             bytes.push(ESC, 0x61, 0x02)

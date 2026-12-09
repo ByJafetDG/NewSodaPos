@@ -4,7 +4,7 @@ import {
     Wallet, DoorOpen, DoorClosed, Banknote, Smartphone,
     CheckCircle2, Clock, Edit2, Trash2, TrendingUp,
     Receipt, ShieldCheck, ArrowDownLeft, ArrowUpRight, Minus, RotateCcw,
-    ArrowRightLeft,
+    ArrowRightLeft, HandCoins,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { BaseModal } from '@/components/modals/BaseModal'
@@ -189,6 +189,10 @@ export function CashRegisterPage() {
     const sinpeSales = activeRegister?.salesSinpe ?? 0
     const creditSales = activeRegister?.salesCredit ?? 0
     const totalSales = cashSales + sinpeSales + creditSales
+    // Abonos a cuentas de días anteriores: no son venta de hoy, pero el
+    // efectivo está en la gaveta y el cuadre físico tiene que contarlo.
+    const abonosCash = activeRegister?.abonosCash ?? 0
+    const abonosOther = activeRegister?.abonosOther ?? 0
     const adjIn = activeRegister?.adjustmentsIn ?? 0
     const adjOut = activeRegister?.adjustmentsOut ?? 0
     const adjNet = adjIn - adjOut
@@ -246,11 +250,14 @@ export function CashRegisterPage() {
                         </div>
 
                         {/* Fondo + ventas por método */}
-                        <div className="grid grid-cols-4 gap-3">
+                        <div className={cn('grid gap-3', (abonosCash + abonosOther) > 0 ? 'grid-cols-5' : 'grid-cols-4')}>
                             <StatCell label="Fondo inicial" value={formatCurrency(activeRegister.initialAmount)} color="text-[#E4ECF7]" />
                             <StatCell label="Efectivo" value={formatCurrency(cashSales)} color="text-emerald-400" icon={<Banknote size={12} className="text-emerald-400" />} />
                             <StatCell label="SINPE" value={formatCurrency(sinpeSales)} color="text-blue-400" icon={<Smartphone size={12} className="text-blue-400" />} />
                             <StatCell label="Crédito" value={formatCurrency(creditSales)} color="text-amber-400" icon={<Receipt size={12} className="text-amber-400" />} />
+                            {(abonosCash + abonosOther) > 0 && (
+                                <StatCell label="Abonos" value={formatCurrency(abonosCash + abonosOther)} color="text-sky-400" icon={<HandCoins size={12} className="text-sky-400" />} />
+                            )}
                         </div>
 
                         {/* Totales */}
@@ -260,10 +267,10 @@ export function CashRegisterPage() {
                                     <Banknote size={11} /> Cuadre físico (efectivo)
                                 </p>
                                 <p className="text-[14px] font-bold font-mono text-[#E4ECF7]">
-                                    {formatCurrency(activeRegister.initialAmount + cashSales + adjNet)}
+                                    {formatCurrency(activeRegister.initialAmount + cashSales + abonosCash + adjNet)}
                                 </p>
                                 <p className="text-[10px] text-[#3D506A] mt-0.5">
-                                    Inicial + efectivo{adjNet !== 0 ? ` + ajustes (${adjNet > 0 ? '+' : ''}${formatCurrency(adjNet)})` : ''}
+                                    Inicial + efectivo{abonosCash > 0 ? ` + abonos (${formatCurrency(abonosCash)})` : ''}{adjNet !== 0 ? ` + ajustes (${adjNet > 0 ? '+' : ''}${formatCurrency(adjNet)})` : ''}
                                 </p>
                             </div>
                             <div>
@@ -397,8 +404,9 @@ function RegisterRow({ register: r, onDetail, onEdit, onDelete }: {
     onDelete: (r: CashRegister) => void
 }) {
     const cashSales = r.salesCash ?? 0
+    const abonosCash = (r as any).abonosCash ?? 0
     const totalSales = cashSales + (r.salesSinpe ?? 0) + (r.salesCredit ?? 0)
-    const expectedFinal = r.initialAmount + cashSales
+    const expectedFinal = r.initialAmount + cashSales + abonosCash
     const diff = (r.finalAmount ?? 0) - expectedFinal
 
     const openTime = fmtTime(r.openedAt)
@@ -470,9 +478,11 @@ function RegisterDetailModal({ register: r, onClose }: { register: CashRegister 
     const cashSales = r.salesCash ?? 0
     const sinpeSales = r.salesSinpe ?? 0
     const creditSales = r.salesCredit ?? 0
+    const abonosCash = (r as any).abonosCash ?? 0
+    const abonosOther = (r as any).abonosOther ?? 0
     const totalSales = cashSales + sinpeSales + creditSales
     const adjustmentsNet = auditEntries.filter(e => e.type === 'AJUSTE').reduce((s, e) => s + e.net, 0)
-    const expectedFinal = r.initialAmount + cashSales - (r.expensesTotal ?? 0) + adjustmentsNet
+    const expectedFinal = r.initialAmount + cashSales + abonosCash - (r.expensesTotal ?? 0) + adjustmentsNet
     const diff = (r.finalAmount ?? 0) - expectedFinal
     const dateStr = fmtDate(r.openedAt)
 
@@ -549,6 +559,9 @@ function RegisterDetailModal({ register: r, onClose }: { register: CashRegister 
                                             <PayRow icon={<Banknote size={13} className="text-emerald-400" />} label="Efectivo" value={cashSales} color="text-emerald-400" />
                                             <PayRow icon={<Smartphone size={13} className="text-blue-400" />} label="SINPE" value={sinpeSales} color="text-blue-400" />
                                             <PayRow icon={<Receipt size={13} className="text-amber-400" />} label="Crédito" value={creditSales} color="text-amber-400" />
+                                            {(abonosCash + abonosOther) > 0 && (
+                                                <PayRow icon={<HandCoins size={13} className="text-sky-400" />} label="Abonos a cuentas" value={abonosCash + abonosOther} color="text-sky-400" />
+                                            )}
                                         </div>
                                         <div className="mt-3 pt-3 border-t border-[#192030] flex items-center justify-between">
                                             <span className="text-[12px] font-semibold text-[#CBD5E1]">Total vendido</span>

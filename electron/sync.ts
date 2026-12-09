@@ -768,12 +768,26 @@ async function _pullSync() {
                     const localSale = get('SELECT syncStatus FROM Sale WHERE id = ?', [sale.id]) as { syncStatus: string } | undefined
                     if (localSale?.syncStatus === 'PENDING') continue
                     transactionNoFk(() => {
-                    // Supabase es autoritativo en pull — eliminar venta local con mismo saleNumber pero distinto id
-                    execute(`DELETE FROM SaleItem WHERE saleId IN (SELECT id FROM Sale WHERE saleNumber = ? AND id != ?)`, [sale.saleNumber, sale.id]);
-                    execute(`DELETE FROM Sale WHERE saleNumber = ? AND id != ?`, [sale.saleNumber, sale.id]);
+                    // Una venta local PENDING con este mismo número se creó sin internet: getNextSaleNumber no
+                    // pudo consultar el máximo remoto y repitió el número. Todavía no subió a Supabase, así que
+                    // borrarla la perdería para siempre. Se le da un número libre y sube en el próximo push.
+                    const choque = get(
+                        `SELECT id FROM Sale WHERE saleNumber = ? AND id != ? AND syncStatus = 'PENDING'`,
+                        [sale.saleNumber, sale.id]
+                    ) as { id: string } | undefined;
+                    if (choque) {
+                        const maxRow = get(`SELECT MAX(saleNumber) as maxNum FROM Sale`) as { maxNum: number | null } | undefined;
+                        const nuevoNumero = Math.max(maxRow?.maxNum ?? 0, sale.saleNumber) + 1;
+                        execute(`UPDATE Sale SET saleNumber = ? WHERE id = ?`, [nuevoNumero, choque.id]);
+                        logError(`Venta local ${choque.id} renumerada #${sale.saleNumber} -> #${nuevoNumero} por choque con ${sale.id} (creada sin internet, no se pierde)`);
+                    }
+                    // Supabase es autoritativo en pull — eliminar venta local con mismo saleNumber pero distinto id.
+                    // Nunca una PENDING: el guard de arriba ya la apartó y el filtro es la segunda línea de defensa.
+                    execute(`DELETE FROM SaleItem WHERE saleId IN (SELECT id FROM Sale WHERE saleNumber = ? AND id != ? AND syncStatus != 'PENDING')`, [sale.saleNumber, sale.id]);
+                    execute(`DELETE FROM Sale WHERE saleNumber = ? AND id != ? AND syncStatus != 'PENDING'`, [sale.saleNumber, sale.id]);
                     execute(`
-                        INSERT INTO Sale (id, saleNumber, date, subtotal, discount, total, paymentMethod, amountReceived, change, cashRegisterId, isCredit, clientId, status, notes, syncStatus, updatedAt, companyId, consumerName, physicalInvoiceNumber, originalSaleSnapshot, modifiedFromSaleId, paidAt, paymentMethod2, amount2, settledSaleIds)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO Sale (id, saleNumber, date, subtotal, discount, total, paymentMethod, amountReceived, change, cashRegisterId, isCredit, clientId, status, notes, syncStatus, updatedAt, companyId, consumerName, physicalInvoiceNumber, originalSaleSnapshot, modifiedFromSaleId, paidAt, paymentMethod2, amount2, settledSaleIds, paidAmount)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             saleNumber = excluded.saleNumber,
                             date = excluded.date,
@@ -798,8 +812,9 @@ async function _pullSync() {
                             paidAt = excluded.paidAt,
                             paymentMethod2 = excluded.paymentMethod2,
                             amount2 = excluded.amount2,
-                            settledSaleIds = excluded.settledSaleIds
-                    `, [sale.id, sale.saleNumber, d(sale.date), sale.subtotal, sale.discount, sale.total, sale.paymentMethod, sale.amountReceived ?? null, sale.change ?? null, sale.cashRegisterId ?? null, sale.isCredit ? 1 : 0, sale.clientId ?? null, sale.status, sale.notes ?? null, dZ(sale.updatedAt), sale.companyId ?? null, sale.consumerName ?? null, sale.physicalInvoiceNumber ?? null, sale.originalSaleSnapshot ?? null, sale.modifiedFromSaleId ?? null, dZ(sale.paidAt), sale.paymentMethod2 ?? null, sale.amount2 ?? null, sale.settledSaleIds ?? null]);
+                            settledSaleIds = excluded.settledSaleIds,
+                            paidAmount = excluded.paidAmount
+                    `, [sale.id, sale.saleNumber, d(sale.date), sale.subtotal, sale.discount, sale.total, sale.paymentMethod, sale.amountReceived ?? null, sale.change ?? null, sale.cashRegisterId ?? null, sale.isCredit ? 1 : 0, sale.clientId ?? null, sale.status, sale.notes ?? null, dZ(sale.updatedAt), sale.companyId ?? null, sale.consumerName ?? null, sale.physicalInvoiceNumber ?? null, sale.originalSaleSnapshot ?? null, sale.modifiedFromSaleId ?? null, dZ(sale.paidAt), sale.paymentMethod2 ?? null, sale.amount2 ?? null, sale.settledSaleIds ?? null, sale.paidAmount ?? 0]);
                     });
                 } catch (e) {
                     console.error(`[SyncEngine] Sale pull ${sale.id} (#${sale.saleNumber}):`, e);
@@ -902,17 +917,20 @@ async function _pullSync() {
                     const localPay = get('SELECT syncStatus FROM Payment WHERE id = ?', [pay.id]) as { syncStatus: string } | undefined;
                     if (localPay?.syncStatus === 'PENDING') continue;
                     execute(`
-                        INSERT INTO Payment (id, clientId, amount, method, reference, notes, date, syncStatus)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED')
+                        INSERT INTO Payment (id, clientId, amount, method, reference, notes, saleId, batchId, cashRegisterId, date, syncStatus)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED')
                         ON CONFLICT(id) DO UPDATE SET
                             clientId = excluded.clientId,
                             amount = excluded.amount,
                             method = excluded.method,
                             reference = excluded.reference,
                             notes = excluded.notes,
+                            saleId = excluded.saleId,
+                            batchId = excluded.batchId,
+                            cashRegisterId = excluded.cashRegisterId,
                             date = excluded.date,
                             syncStatus = 'SYNCED'
-                    `, [pay.id, pay.clientId, pay.amount, pay.method, pay.reference ?? null, pay.notes ?? null, d(pay.date)]);
+                    `, [pay.id, pay.clientId, pay.amount, pay.method, pay.reference ?? null, pay.notes ?? null, pay.saleId ?? null, pay.batchId ?? null, pay.cashRegisterId ?? null, d(pay.date)]);
                 }
             });
         }
@@ -1434,6 +1452,7 @@ async function _pushSync(): Promise<string[]> {
                 paymentMethod2: sale.paymentMethod2 ?? null,
                 amount2: sale.amount2 ?? null,
                 settledSaleIds: sale.settledSaleIds ?? null,
+                paidAmount: sale.paidAmount ?? 0,
             });
             if (saleError) throw saleError;
             // Delete all Supabase SaleItems for this sale before reinserting current ones.
@@ -1523,6 +1542,9 @@ async function _pushSync(): Promise<string[]> {
                 method: pay.method,
                 reference: pay.reference,
                 notes: pay.notes,
+                saleId: pay.saleId ?? null,
+                batchId: pay.batchId ?? null,
+                cashRegisterId: pay.cashRegisterId ?? null,
                 date: pay.date,
                 syncStatus: 'SYNCED'
             });
@@ -1873,8 +1895,8 @@ function setupRealtimeSubscriptions() {
             if (isPendingLocally('Sale', sale.id)) return;
             applyRemote('Sale', () => {
                 execute(`
-                    INSERT INTO Sale (id, saleNumber, date, subtotal, discount, total, paymentMethod, amountReceived, change, cashRegisterId, isCredit, clientId, status, notes, syncStatus, updatedAt, companyId, consumerName, physicalInvoiceNumber, originalSaleSnapshot, modifiedFromSaleId, paidAt, paymentMethod2, amount2)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO Sale (id, saleNumber, date, subtotal, discount, total, paymentMethod, amountReceived, change, cashRegisterId, isCredit, clientId, status, notes, syncStatus, updatedAt, companyId, consumerName, physicalInvoiceNumber, originalSaleSnapshot, modifiedFromSaleId, paidAt, paymentMethod2, amount2, paidAmount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         saleNumber = excluded.saleNumber,
                         date = excluded.date,
@@ -1898,8 +1920,9 @@ function setupRealtimeSubscriptions() {
                         modifiedFromSaleId = excluded.modifiedFromSaleId,
                         paidAt = excluded.paidAt,
                         paymentMethod2 = excluded.paymentMethod2,
-                        amount2 = excluded.amount2
-                `, [sale.id, sale.saleNumber, d(sale.date), sale.subtotal, sale.discount, sale.total, sale.paymentMethod, sale.amountReceived ?? null, sale.change ?? null, sale.cashRegisterId ?? null, sale.isCredit ? 1 : 0, sale.clientId ?? null, sale.status, sale.notes ?? null, dZ(sale.updatedAt), sale.companyId ?? null, sale.consumerName ?? null, sale.physicalInvoiceNumber ?? null, sale.originalSaleSnapshot ?? null, sale.modifiedFromSaleId ?? null, dZ(sale.paidAt), sale.paymentMethod2 ?? null, sale.amount2 ?? null]);
+                        amount2 = excluded.amount2,
+                        paidAmount = excluded.paidAmount
+                `, [sale.id, sale.saleNumber, d(sale.date), sale.subtotal, sale.discount, sale.total, sale.paymentMethod, sale.amountReceived ?? null, sale.change ?? null, sale.cashRegisterId ?? null, sale.isCredit ? 1 : 0, sale.clientId ?? null, sale.status, sale.notes ?? null, dZ(sale.updatedAt), sale.companyId ?? null, sale.consumerName ?? null, sale.physicalInvoiceNumber ?? null, sale.originalSaleSnapshot ?? null, sale.modifiedFromSaleId ?? null, dZ(sale.paidAt), sale.paymentMethod2 ?? null, sale.amount2 ?? null, (sale as any).paidAmount ?? 0]);
             });
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'SaleItem' }, (payload) => {
@@ -1968,17 +1991,20 @@ function setupRealtimeSubscriptions() {
             if (isPendingLocally('Payment', pay.id)) return;
             applyRemote('Payment', () => {
                 execute(`
-                    INSERT INTO Payment (id, clientId, amount, method, reference, notes, date, syncStatus)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED')
+                    INSERT INTO Payment (id, clientId, amount, method, reference, notes, saleId, batchId, cashRegisterId, date, syncStatus)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED')
                     ON CONFLICT(id) DO UPDATE SET
                         clientId = excluded.clientId,
                         amount = excluded.amount,
                         method = excluded.method,
                         reference = excluded.reference,
                         notes = excluded.notes,
+                        saleId = excluded.saleId,
+                        batchId = excluded.batchId,
+                        cashRegisterId = excluded.cashRegisterId,
                         date = excluded.date,
                         syncStatus = 'SYNCED'
-                `, [pay.id, pay.clientId, pay.amount, pay.method, pay.reference ?? null, pay.notes ?? null, d(pay.date)]);
+                `, [pay.id, pay.clientId, pay.amount, pay.method, pay.reference ?? null, pay.notes ?? null, pay.saleId ?? null, pay.batchId ?? null, pay.cashRegisterId ?? null, d(pay.date)]);
             });
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'Sorteo' }, (payload) => {

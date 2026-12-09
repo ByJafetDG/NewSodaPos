@@ -245,6 +245,20 @@ function SaleHeader({ sale, onClose, returnCount = 0 }: { sale: any; onClose: ()
                 } catch {}
             }
 
+            // Una venta mixta guarda el segundo metodo en paymentMethod2/amount2.
+            // La reimpresion los ignoraba y el papel salia como si todo hubiera
+            // sido efectivo.
+            const hasSecond = !!sale.paymentMethod2 && (sale.amount2 ?? 0) > 0
+            const reprintMethod = hasSecond
+                ? `${sale.paymentMethod} + ${sale.paymentMethod2}`
+                : sale.paymentMethod
+            const reprintParts = hasSecond
+                ? [
+                    { label: PM_CONFIG[sale.paymentMethod]?.label ?? sale.paymentMethod, amount: Math.max(0, printTotal - sale.amount2) },
+                    { label: PM_CONFIG[sale.paymentMethod2]?.label ?? sale.paymentMethod2, amount: sale.amount2 },
+                ]
+                : undefined
+
             await window.electronAPI.printReceipt(printerPort, {
                 businessName: config?.name || 'Soda El Pelón',
                 address: config?.address,
@@ -263,7 +277,8 @@ function SaleHeader({ sale, onClose, returnCount = 0 }: { sale: any; onClose: ()
                 })),
                 debtSections,
                 total: printTotal,
-                paymentMethod: sale.paymentMethod,
+                paymentMethod: reprintMethod,
+                paymentParts: reprintParts,
                 amountReceived: sale.amountReceived,
                 change: sale.change,
                 footer: config?.ticketFooter || '¡Gracias por su compra!',

@@ -5,7 +5,7 @@ import {
     Phone, Mail, ChevronLeft, CheckCircle2, Receipt, Banknote,
     Check, ChevronDown, CreditCard, History, IdCard,
     Building2, X, Pencil, Send, FileDown, ChevronRight, Printer,
-    Smartphone, Banknote as BanknoteIcon, ArrowLeft, Landmark, Ban,
+    Smartphone, Banknote as BanknoteIcon, ArrowLeft, Landmark, Ban, HandCoins,
 } from 'lucide-react'
 import { Button } from '@/components/atoms/Button'
 import { EmptyState } from '@/components/atoms/EmptyState'
@@ -14,6 +14,8 @@ import { CompanyFormModal } from '@/components/modals/CompanyFormModal'
 import { DeleteConfirmModal } from '@/components/modals/DeleteConfirmModal'
 import { BaseModal } from '@/components/modals/BaseModal'
 import { SaleDetailModal } from '@/components/modals/SaleDetailModal'
+import { AbonoModal } from '@/components/modals/AbonoModal'
+import type { AbonoConfirm } from '@/components/modals/AbonoModal'
 import { useKeyboardInput } from '@/hooks/useKeyboardInput'
 import {
     useClients, useCreateClient, useUpdateClient, useDeleteClient,
@@ -23,6 +25,9 @@ import {
     useAllCompanySales, useCompanySales,
 } from '@/hooks/useClients'
 import { useActiveRegister } from '@/hooks/useCashRegister'
+import { useCreateAbono, useAbonosByClient } from '@/hooks/useAbonos'
+import { pendingOf } from '@/services/abonos'
+import { printAbonoReceipt } from '@/services/abonoReceipt'
 import { getSaleItemsForCart, getSaleDetails, voidSale } from '@/services/sales'
 import { deleteCreditSale, settleSaleDirect } from '@/services/clients'
 import { sendCompanyStatementPDFEmail } from '@/services/emailReceipt'
@@ -118,7 +123,9 @@ export function BalancesPage() {
     }
 
     function pendingTotalFor(clientId: string) {
-        return pendingSalesFor(clientId).reduce((sum, s) => sum + s.total, 0)
+        // Descuenta lo abonado: si no, la lista mostraria ₡5.750 y el detalle
+        // del mismo cliente ₡3.250.
+        return pendingSalesFor(clientId).reduce((sum, s) => sum + pendingOf(s), 0)
     }
 
     async function handleSettleAll(clientIds: string[]) {
@@ -319,7 +326,7 @@ export function BalancesPage() {
                         <div className="p-6 space-y-3">
                             {companies.map(co => {
                                 const coSales = allCompanySales.filter((s: any) => s.companyId === co.id)
-                                const debt = coSales.filter((s: any) => s.isCredit && !s.paidAt).reduce((sum: number, s: any) => sum + s.total, 0)
+                                const debt = coSales.filter((s: any) => s.isCredit && !s.paidAt).reduce((sum: number, s: any) => sum + pendingOf(s), 0)
                                 const invoiceCount = coSales.filter((s: any) => s.status !== 'ANULADA').length
                                 return (
                                     <div
@@ -538,8 +545,8 @@ function CompanyDetailView({ company, onBack, onEdit }: {
 
     const pendingSales = (sales as any[]).filter(s => s.isCredit && !s.paidAt)
     const nonVoidedCount = (sales as any[]).filter((s: any) => s.status !== 'ANULADA').length
-    const pendingDebt = pendingSales.reduce((sum: number, s: any) => sum + s.total, 0)
-    const selectedPendingTotal = pendingSales.filter((s: any) => selectedIds.has(s.id)).reduce((sum: number, s: any) => sum + s.total, 0)
+    const pendingDebt = pendingSales.reduce((sum: number, s: any) => sum + pendingOf(s), 0)
+    const selectedPendingTotal = pendingSales.filter((s: any) => selectedIds.has(s.id)).reduce((sum: number, s: any) => sum + pendingOf(s), 0)
     const allPendingSelected = pendingSales.length > 0 && pendingSales.every((s: any) => selectedIds.has(s.id))
 
     const searchQ = invoiceSearch.trim().toLowerCase()
@@ -593,7 +600,7 @@ function CompanyDetailView({ company, onBack, onEdit }: {
             for (const s of pendingSales) {
                 const key = (s as any).consumerName || 'Empresa'
                 if (!groups[key]) groups[key] = { name: key, phone: null, pendingTotal: 0, pendingCount: 0 }
-                groups[key].pendingTotal += (s as any).total
+                groups[key].pendingTotal += pendingOf(s as any)
                 groups[key].pendingCount += 1
             }
             const employees = Object.values(groups)
@@ -641,7 +648,7 @@ function CompanyDetailView({ company, onBack, onEdit }: {
                         quantity: it.quantity,
                         subtotal: it.subtotal,
                     })),
-                    total: s.total,
+                    total: pendingOf(s),
                 })),
                 totalPending: pendingDebt,
                 footer: config.ticketFooter,
@@ -1202,7 +1209,7 @@ function CompanyDetailView({ company, onBack, onEdit }: {
                 isOpen={confirmSettle !== null}
                 onClose={() => setConfirmSettle(null)}
                 title="Método de pago"
-                description={`${confirmSettle?.length === 1 ? '1 factura' : `${confirmSettle?.length ?? 0} facturas`} · Total: ${formatCurrency(confirmSettle?.reduce((s, id) => s + ((sales as any[]).find((x: any) => x.id === id)?.total ?? 0), 0) ?? 0)}`}
+                description={`${confirmSettle?.length === 1 ? '1 factura' : `${confirmSettle?.length ?? 0} facturas`} · Total: ${formatCurrency(confirmSettle?.reduce((s, id) => { const f = (sales as any[]).find((x: any) => x.id === id); return s + (f ? pendingOf(f) : 0) }, 0) ?? 0)}`}
                 width="max-w-sm"
             >
                 <div className="space-y-4">
@@ -1362,7 +1369,7 @@ function ClientDetailView({ client, onBack, onEdit }: {
     onBack: () => void
     onEdit: () => void
 }) {
-    const [tab, setTab] = useState<'pending' | 'history'>('pending')
+    const [tab, setTab] = useState<'pending' | 'history' | 'abonos'>('pending')
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
     const [expandedId, setExpandedId] = useState<string | null>(null)
     const [selectedSale, setSelectedSale] = useState<Sale | null>(null)
@@ -1383,6 +1390,11 @@ function ClientDetailView({ client, onBack, onEdit }: {
     const { data: activeRegister } = useActiveRegister()
     const settleSale = useSettleSaleDirect()
     const settleClientSales = useSettleClientSales()
+    const createAbono = useCreateAbono()
+    const { data: abonos = [] } = useAbonosByClient(client.id)
+    const [abonoOpen, setAbonoOpen] = useState(false)
+    // true = abonar sólo a las cuentas marcadas; false = a toda la deuda
+    const [abonoOnSelection, setAbonoOnSelection] = useState(false)
     const deleteCreditSaleHook = useDeleteCreditSale()
     const convertCredit = useConvertCreditPayment()
     const pendingStore = usePendingSettleStore()
@@ -1405,9 +1417,44 @@ function ClientDetailView({ client, onBack, onEdit }: {
         }
     }
 
-    const pendingTotal = pendingSales.reduce((s, sale) => s + sale.total, 0)
-    const selectedTotal = pendingSales.filter(s => selectedIds.has(s.id)).reduce((s, sale) => s + sale.total, 0)
+    // Una cuenta puede estar abonada a medias: lo que se debe es el total menos
+    // lo ya abonado, no el total de la venta.
+    const pendingTotal = pendingSales.reduce((s, sale) => s + pendingOf(sale), 0)
+    const selectedTotal = pendingSales.filter(s => selectedIds.has(s.id)).reduce((s, sale) => s + pendingOf(sale), 0)
+    const abonoAccounts = pendingSales
+        .filter(s => !abonoOnSelection || selectedIds.has(s.id))
+        .map(s => ({ id: s.id, saleNumber: s.saleNumber, date: s.date, total: s.total, paidAmount: s.paidAmount }))
     const allSelected = pendingSales.length > 0 && selectedIds.size === pendingSales.length
+
+    async function handleAbono(r: AbonoConfirm) {
+        try {
+            await createAbono.mutateAsync({
+                clientId: client.id,
+                method: r.method,
+                plan: r.plan,
+                cashRegisterId: r.toRegister ? (activeRegister?.id ?? null) : null,
+            })
+            setAbonoOpen(false)
+            setSelectedIds(new Set())
+            const saldadas = r.plan.settledCount
+            toast.success(
+                saldadas > 0
+                    ? `Abono de ${formatCurrency(r.plan.applied)} · ${saldadas} cuenta${saldadas !== 1 ? 's' : ''} saldada${saldadas !== 1 ? 's' : ''}`
+                    : `Abono de ${formatCurrency(r.plan.applied)} registrado`
+            )
+            if (r.print) {
+                const res = await printAbonoReceipt({
+                    config,
+                    clientName: client.name,
+                    method: r.method,
+                    plan: r.plan,
+                })
+                if (!res.success) toast.error(res.error ?? 'No se pudo imprimir el comprobante')
+            }
+        } catch (e: any) {
+            toast.error(e?.message ?? 'No se pudo registrar el abono')
+        }
+    }
 
     function toggleSelect(id: string) {
         setSelectedIds(prev => {
@@ -1461,7 +1508,11 @@ function ClientDetailView({ client, onBack, onEdit }: {
     }
 
     function handleChargeInPOS() {
-        const selectedSales = pendingSales.filter(s => selectedIds.has(s.id))
+        // Si una cuenta viene abonada a medias, al POS va lo que queda, no el
+        // total original: si no, el ticket cobraria de nuevo lo ya abonado.
+        const selectedSales = pendingSales
+            .filter(s => selectedIds.has(s.id))
+            .map(s => ({ ...s, total: pendingOf(s) }))
         pendingStore.set(client.id, client.name, Array.from(selectedIds), selectedTotal, selectedSales as unknown as Sale[])
         setCurrentPage('pos')
     }
@@ -1625,6 +1676,7 @@ function ClientDetailView({ client, onBack, onEdit }: {
             <div className="flex items-center gap-1 px-6 py-2.5 border-b border-[#192030] shrink-0">
                 {([
                     { id: 'pending', label: 'Cuentas pendientes', count: pendingSales.length },
+                    { id: 'abonos', label: 'Abonos', count: abonos.length },
                     { id: 'history', label: 'Historial completo', count: allSales.length },
                 ] as const).map(t => (
                     <button
@@ -1683,6 +1735,13 @@ function ClientDetailView({ client, onBack, onEdit }: {
                                             </span>
                                             <div className="flex items-center gap-1.5 ml-auto">
                                                 <button
+                                                    onClick={() => { setAbonoOnSelection(true); setAbonoOpen(true) }}
+                                                    className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 text-sky-400 text-[12px] font-semibold hover:bg-sky-500/20 transition-all cursor-pointer"
+                                                >
+                                                    <HandCoins size={13} />
+                                                    Abonar
+                                                </button>
+                                                <button
                                                     onClick={() => setConfirmSettleSelected(true)}
                                                     disabled={settleSale.isPending}
                                                     className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[12px] font-semibold hover:bg-emerald-500/20 transition-all cursor-pointer disabled:opacity-60"
@@ -1701,14 +1760,23 @@ function ClientDetailView({ client, onBack, onEdit }: {
                                         </>
                                     )}
                                     {selectedIds.size === 0 && (
-                                        <button
-                                            onClick={() => setConfirmSettleAll(true)}
-                                            disabled={settleClientSales.isPending}
-                                            className="ml-auto flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#101828] border border-[#1E2A40] text-[#7A8FAA] text-[12px] font-medium hover:text-emerald-400 hover:border-emerald-500/25 hover:bg-emerald-500/8 transition-all cursor-pointer disabled:opacity-60"
-                                        >
-                                            <CheckCircle2 size={13} />
-                                            Saldar todo
-                                        </button>
+                                        <div className="ml-auto flex items-center gap-1.5">
+                                            <button
+                                                onClick={() => { setAbonoOnSelection(false); setAbonoOpen(true) }}
+                                                className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 text-sky-400 text-[12px] font-semibold hover:bg-sky-500/20 transition-all cursor-pointer"
+                                            >
+                                                <HandCoins size={13} />
+                                                Abonar
+                                            </button>
+                                            <button
+                                                onClick={() => setConfirmSettleAll(true)}
+                                                disabled={settleClientSales.isPending}
+                                                className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#101828] border border-[#1E2A40] text-[#7A8FAA] text-[12px] font-medium hover:text-emerald-400 hover:border-emerald-500/25 hover:bg-emerald-500/8 transition-all cursor-pointer disabled:opacity-60"
+                                            >
+                                                <CheckCircle2 size={13} />
+                                                Saldar todo
+                                            </button>
+                                        </div>
                                     )}
                                 </div>
 
@@ -1772,7 +1840,14 @@ function ClientDetailView({ client, onBack, onEdit }: {
 
                                                 {/* Amount + actions */}
                                                 <div className="flex items-center gap-2 shrink-0">
-                                                    <p className="text-[15px] font-bold text-[#E4ECF7]">{formatCurrency(s.total)}</p>
+                                                    <div className="text-right">
+                                                        <p className="text-[15px] font-bold text-[#E4ECF7] tabular-nums">{formatCurrency(pendingOf(s))}</p>
+                                                        {(s.paidAmount ?? 0) > 0 && (
+                                                            <p className="text-[10px] text-sky-400/90 tabular-nums leading-tight">
+                                                                abonado {formatCurrency(s.paidAmount ?? 0)} de {formatCurrency(s.total)}
+                                                            </p>
+                                                        )}
+                                                    </div>
                                                     <button
                                                         onClick={(e) => { e.stopPropagation(); setConfirmSettleSale(s) }}
                                                         className="flex items-center gap-1 px-2.5 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-semibold hover:bg-emerald-500/20 transition-colors cursor-pointer"
@@ -1837,6 +1912,37 @@ function ClientDetailView({ client, onBack, onEdit }: {
                                     )
                                 })}
                             </>
+                        )}
+                    </div>
+                )}
+
+                {tab === 'abonos' && (
+                    <div className="p-6 space-y-2">
+                        {abonos.length === 0 ? (
+                            <EmptyState
+                                icon={<HandCoins size={28} className="text-[#283A56]" />}
+                                title="Sin abonos"
+                                description="Los pagos parciales a la cuenta aparecerán acá"
+                            />
+                        ) : (
+                            abonos.map(a => (
+                                <div key={a.batchId} className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#0F1623] border border-[#192030]">
+                                    <div className="w-8 h-8 rounded-lg bg-sky-500/10 flex items-center justify-center shrink-0">
+                                        <HandCoins size={14} className="text-sky-400" />
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                        <p className="text-[13px] font-semibold text-[#E4ECF7]">
+                                            Abono · {a.method === 'EFECTIVO' ? 'Efectivo' : a.method === 'SINPE' ? 'SINPE' : a.method === 'TRANSFERENCIA' ? 'Transferencia' : a.method}
+                                        </p>
+                                        <p className="text-[11px] text-[#3D506A]">
+                                            {new Date(a.date).toLocaleDateString('es-CR', { day: '2-digit', month: 'short', year: 'numeric' })}
+                                            {' · '}{a.accounts} cuenta{a.accounts !== 1 ? 's' : ''}
+                                            {a.cashRegisterId ? ' · entró a caja' : ' · fuera de caja'}
+                                        </p>
+                                    </div>
+                                    <p className="text-[15px] font-bold text-sky-400 tabular-nums shrink-0">{formatCurrency(a.amount)}</p>
+                                </div>
+                            ))
                         )}
                     </div>
                 )}
@@ -2033,6 +2139,16 @@ function ClientDetailView({ client, onBack, onEdit }: {
                 description="Se eliminará esta cuenta y se repondrá el stock. Esta acción no se puede deshacer."
                 isPending={deleteCreditSaleHook.isPending}
             />
+            <AbonoModal
+                isOpen={abonoOpen}
+                onClose={() => setAbonoOpen(false)}
+                clientName={client.name}
+                accounts={abonoAccounts}
+                isSelection={abonoOnSelection}
+                hasActiveRegister={!!activeRegister?.id}
+                isPending={createAbono.isPending}
+                onConfirm={handleAbono}
+            />
             <DeleteConfirmModal
                 isOpen={confirmSettleSale !== null}
                 onClose={() => setConfirmSettleSale(null)}
@@ -2042,7 +2158,7 @@ function ClientDetailView({ client, onBack, onEdit }: {
                     setConfirmSettleSale(null)
                 }}
                 title="Saldar cuenta"
-                description={`¿Marcar la cuenta #${confirmSettleSale?.saleNumber} (${formatCurrency(confirmSettleSale?.total ?? 0)}) como pagada?`}
+                description={`¿Marcar la cuenta #${confirmSettleSale?.saleNumber} (${formatCurrency(confirmSettleSale ? pendingOf(confirmSettleSale as any) : 0)}) como pagada?`}
                 confirmLabel="Saldar"
                 confirmVariant="success"
                 isPending={settleSale.isPending}
